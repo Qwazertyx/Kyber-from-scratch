@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kyber from scratch: post-quantum key exchange, explained</title>
+  <meta name="description" content="See how ML-KEM (Kyber), the post-quantum key exchange in your browser, works: a toy version you can read, the real thing running in WebAssembly, and a lattice attack you can watch succeed and fail.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <p class="eyebrow">Post-quantum cryptography, from scratch</p>
+  <h1>How Kyber keeps a secret</h1>
+  <p class="lede">
+    Your browser already uses <strong>ML-KEM</strong> (formerly Kyber) to agree on keys that a future
+    quantum computer cannot recover. This page shows how it works: first with numbers small enough to read,
+    then the real algorithm running in WebAssembly, then an attack you can watch succeed on small sizes
+    and fail on larger ones.
+  </p>
+  <nav>
+    <a href="#problem">0. The problem</a>
+    <a href="#toy">1. Toy Kyber</a>
+    <a href="#real">2. Real ML-KEM</a>
+    <a href="#attack">3. Try to break it</a>
+  </nav>
+</header>
+
+<main>
+<section id="problem">
+  <h2><span class="num">0</span> The problem</h2>
+  <div class="cols">
+    <div>
+      <p>
+        Alice and Bob want a shared secret key, but everything they send can be read.
+        Public-key cryptography solves this with a <em>padlock</em>: Bob publishes an open padlock
+        (his <strong>public key</strong>) and keeps the only key that opens it (his <strong>private key</strong>).
+        Alice locks a random secret with it and sends it over; only Bob can open it.
+      </p>
+      <p>
+        Today's padlocks (RSA, elliptic curves) rely on problems that <strong>Shor's algorithm</strong>
+        would solve on a large quantum computer. Worse, traffic recorded today could be decrypted later
+        (<em>"harvest now, decrypt later"</em>). In 2024, NIST standardised a replacement: ML-KEM (FIPS 203).
+      </p>
+    </div>
+    <div class="callout">
+      <h3>Learning With Errors, in one line</h3>
+      <p>Solving equations is easy:</p>
+      <pre>3·s₁ + 5·s₂ = 41
+2·s₁ + 7·s₂ = 47   →  s₁ = 7, s₂ = 4</pre>
+      <p>Add a little noise to each result, work modulo a number, use hundreds of unknowns, and nobody
+        knows how to find <code>s</code> anymore — not even with a quantum computer:</p>
+      <pre>3·s₁ + 5·s₂ ≈ 42
+2·s₁ + 7·s₂ ≈ 46   →  ???</pre>
+    </div>
+  </div>
+</section>
+
+<section id="toy">
+  <h2><span class="num">1</span> Toy Kyber, step by step</h2>
+  <p class="intro">
+    The same recipe as ML-KEM with every optimisation removed: 4 unknowns, numbers modulo
+    <strong>q = 97</strong>, noise in <strong>{−1, 0, 1}</strong>, one bit at a time.
+  </p>
+  <div class="toolbar">
+    <button id="toy-new">New keys</button>
+    <span class="label">Alice sends the bit</span>
+    <div class="segmented" role="group" aria-label="Bit to send">
+      <button id="toy-bit0" aria-pressed="true">0</button>
+      <button id="toy-bit1" aria-pressed="false">1</button>
+    </div>
+  </div>
+  <div class="steps">
+    <article class="step">
+      <h3>① Bob makes his keys</h3>
+      <p>A random public matrix <code>A</code>, a small <span class="secret">secret s</span> and small
+        <span class="noise">noise e</span>. He publishes <code>t = A·s + e (mod 97)</code>.</p>
+      <div id="toy-keys" class="math"></div>
+    </article>
+    <article class="step">
+      <h3>② Alice locks one bit</h3>
+      <p>She picks her own small random <code>r</code>, <code>e₁</code>, <code>e₂</code>, and sends
+        <code>u = Aᵀ·r + e₁</code> and <code>v = t·r + e₂ + bit × 49</code>.</p>
+      <div id="toy-enc" class="math"></div>
+    </article>
+    <article class="step">
+      <h3>③ Bob opens it</h3>
+      <p>He computes <code>w = v − s·u</code>. Almost everything cancels: what is left is
+        <code>bit × 49</code> plus a little noise. Near 0 means 0, near 49 means 1.</p>
+      <div class="decrypt">
+        <svg id="toy-dial" viewBox="0 0 220 220" role="img" aria-label="Where w lands on the circle of numbers modulo 97"></svg>
+        <div id="toy-dec" class="math"></div>
+      </div>
+    </article>
+    <article class="step eve">
+      <h3>④ What Eve the eavesdropper sees</h3>
+      <p>She sees <code>A</code>, <code>t</code>, <code>u</code>, <code>v</code>. Without
+        <span class="secret">s</span> she cannot cancel anything: to her, <code>v</code> is just a number
+        mod 97. Finding <span class="secret">s</span> from <code>t = A·s + e</code> is the
+        <strong>Learning With Errors</strong> problem. With 4 unknowns she could guess
+        (3⁴ = 81 tries); section 3 shows what happens when the numbers grow.</p>
+    </article>
+  </div>
+</section>
+
+<section id="real">
+  <h2><span class="num">2</span> The real ML-KEM, in your browser</h2>
+  <p class="intro">
+    The real algorithm swaps numbers for <strong>polynomials of 256 coefficients</strong> modulo
+    <strong>q = 3329</strong>, multiplies them with the NTT (a fast Fourier transform for integers),
+    compresses the ciphertext and hashes everything with SHA-3. This implementation passes NIST's
+    official test vectors. The randomness comes from <code>crypto.getRandomValues</code>.
+  </p>
+  <div class="toolbar">
+    <label>Parameter set
+      <select id="kem-params">
+        <option>ML-KEM-512</option>
+        <option selected>ML-KEM-768</option>
+        <option>ML-KEM-1024</option>
+      </select>
+    </label>
+    <button id="kem-run" class="primary">Run a key exchange</button>
+    <button id="kem-tamper" disabled>Flip one bit of the ciphertext</button>
+  </div>
+  <div class="kem-grid">
+    <div class="party">
+      <h3>Bob</h3>
+      <dl id="kem-bob"></dl>
+    </div>
+    <div class="wire">
+      <h3>Over the network</h3>
+      <dl id="kem-wire"></dl>
+    </div>
+    <div class="party">
+      <h3>Alice</h3>
+      <dl id="kem-alice"></dl>
+    </div>
+  </div>
+  <div id="kem-verdict" class="verdict" hidden></div>
+  <div class="charts">
+    <figure>
+      <svg id="kem-w" viewBox="0 0 640 260" role="img" aria-label="The 256 coefficients of w after decryption"></svg>
+      <figcaption>
+        Bob's <code>w = v − s·u</code>: 256 coefficients, one per message bit. Bits equal to
+        <span class="b0">0</span> land near 0, bits equal to <span class="b1">1</span> near ±1665 (q/2).
+        The spread around each line is the leftover noise: small compared to the gap, so every bit decodes.
+      </figcaption>
+    </figure>
+    <figure>
+      <svg id="kem-s" viewBox="0 0 640 260" role="img" aria-label="Coefficients of Bob's secret and noise"></svg>
+      <figcaption>
+        The first polynomial of Bob's <span class="secret">secret s</span> and <span class="noise">noise e</span>:
+        coefficients between −η and η. Tiny next to q = 3329, which is exactly what makes them hard to find.
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="attack">
+  <h2><span class="num">3</span> Try to break it</h2>
+  <p class="intro">
+    Bob's public key hides a very <strong>short vector</strong> <code>(s, e, 1)</code> inside a lattice,
+    a regular grid of points in many dimensions. The <strong>LLL algorithm</strong> hunts for short vectors.
+    Here it attacks a toy key with Kyber's <code>q = 3329</code> and noise in {−2..2}, using only the
+    public key. Raise <code>n</code> and watch it stop working.
+  </p>
+  <div class="toolbar">
+    <label>Secret size n <output id="atk-n-out">20</output>
+      <input id="atk-n" type="range" min="4" max="100" step="2" value="20">
+    </label>
+    <button id="atk-run" class="primary">Run the attack</button>
+    <button id="atk-sweep">Sweep n = 10 → 90</button>
+    <span id="atk-status" class="status" role="status"></span>
+  </div>
+  <div class="attack-grid">
+    <div id="atk-result" class="result-card"><p class="muted">Pick a size and run the attack.</p></div>
+    <figure>
+      <svg id="atk-chart" viewBox="0 0 640 300" role="img" aria-label="Attack time and success for each secret size"></svg>
+      <figcaption>Each dot is one attack: time taken against secret size. <span class="ok">Green</span> = secret
+        recovered, <span class="ko">red</span> = LLL gave up with vectors that were short, but not short enough.</figcaption>
+    </figure>
+  </div>
+  <div class="callout scale">
+    <h3>And the real thing?</h3>
+    <p>
+      LLL stops finding the secret around <strong>n ≈ 70</strong> here. ML-KEM-768 hides
+      <strong>768 secret coefficients</strong> (3 polynomials × 256), a lattice of dimension about
+      <strong>1500</strong>. The best known attacks (BKZ with lattice sieving) would need around
+      <strong>2<sup>180</sup></strong> operations, and quantum computers only shave this a little: Shor's
+      algorithm does not apply to lattices.
+    </p>
+    <p>
+      Real-world breaks happen elsewhere: in implementations. <em>KyberSlash</em> (2024) recovered keys
+      by timing a division that depended on the secret. This educational code is not constant time either:
+      <strong>never use it to protect real data</strong>.
+    </p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>
+    <a href="https://github.com/Qwazertyx/kyber-from-scratch">Source on GitHub</a> ·
+    Rust + WebAssembly, no dependencies · Checked against NIST ACVP vectors ·
+    <span id="version"></span>
+  </p>
+</footer>
+<script type="module" src="main.js"></script>
+</body>
+</html>
